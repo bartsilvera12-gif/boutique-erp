@@ -260,7 +260,23 @@ export async function GET(request: NextRequest) {
      */
     const ventasItemsParalelo = range
       ? Promise.resolve({ data: null as unknown[] | null, error: null as { message: string } | null })
-      : supabase.from("ventas_items").select("*").eq("empresa_id", empresaId);
+      : (async () => {
+          // Paginado: PostgREST corta en 1.000 filas por consulta.
+          const filas: unknown[] = [];
+          for (let desde = 0; ; desde += 1000) {
+            const r = await supabase
+              .from("ventas_items")
+              .select("*")
+              .eq("empresa_id", empresaId)
+              .order("id", { ascending: true })
+              .range(desde, desde + 999);
+            if (r.error) return { data: null as unknown[] | null, error: r.error as { message: string } | null };
+            const lote = (r.data ?? []) as unknown[];
+            filas.push(...lote);
+            if (lote.length < 1000) break;
+          }
+          return { data: filas as unknown[] | null, error: null as { message: string } | null };
+        })();
 
     const [
       clientesQ,

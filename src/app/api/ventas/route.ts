@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getTenantSupabaseFromAuth } from "@/lib/supabase/tenant-api";
 import { successResponse, errorResponse } from "@/lib/api/response";
 import { API_ERRORS } from "@/lib/api/errors";
+import { inPorTandas } from "@/lib/supabase/in-por-tandas";
 import type { Venta, LineaVenta, TipoIvaVenta, TipoPrecioVenta } from "@/lib/ventas/types";
 
 interface VentaRow {
@@ -60,25 +61,40 @@ export async function GET(request: NextRequest) {
     if (!ctx) return NextResponse.json(errorResponse(API_ERRORS.UNAUTHORIZED), { status: 401 });
     const empresaId = ctx.auth.empresa_id;
 
-    const ventasQ = await ctx.supabase
-      .from("ventas")
-      .select(
-        "id, empresa_id, numero_control, moneda, tipo_cambio, subtotal, monto_iva, total, tipo_venta, plazo_dias, metodo_pago, fecha, genera_nota_remision, nota_remision_numero, estado"
-      )
-      .eq("empresa_id", empresaId)
-      .order("fecha", { ascending: false })
-      .limit(500);
-    if (ventasQ.error) throw new Error(ventasQ.error.message);
+    // Paginado: PostgREST entrega como máximo 1.000 filas por consulta.
+    const ventasRows: VentaRow[] = [];
+    for (let desde = 0; ; desde += 1000) {
+      const ventasQ = await ctx.supabase
+        .from("ventas")
+        .select(
+          "id, empresa_id, numero_control, moneda, tipo_cambio, subtotal, monto_iva, total, tipo_venta, plazo_dias, metodo_pago, fecha, genera_nota_remision, nota_remision_numero, estado"
+        )
+        .eq("empresa_id", empresaId)
+        .order("fecha", { ascending: false })
+        .order("id", { ascending: true })
+        .range(desde, desde + 999);
+      if (ventasQ.error) throw new Error(ventasQ.error.message);
+      const lote = (ventasQ.data ?? []) as VentaRow[];
+      ventasRows.push(...lote);
+      if (lote.length < 1000) break;
+    }
 
-    const itemsQ = await ctx.supabase
-      .from("ventas_items")
-      .select(
-        "venta_id, producto_id, producto_nombre, sku, cantidad, precio_venta_original, precio_venta, tipo_iva, tipo_precio, subtotal, monto_iva, total_linea"
-      )
-      .eq("empresa_id", empresaId);
+    // Ítems solo de las ventas listadas, por tandas (límite de URL) y paginados (tope de 1.000 filas).
+    const itemsQ = await inPorTandas(
+      ventasRows.map((v) => v.id),
+      (tanda, desde, hasta) =>
+        ctx.supabase
+          .from("ventas_items")
+          .select(
+            "venta_id, producto_id, producto_nombre, sku, cantidad, precio_venta_original, precio_venta, tipo_iva, tipo_precio, subtotal, monto_iva, total_linea"
+          )
+          .eq("empresa_id", empresaId)
+          .in("venta_id", tanda)
+          .order("id", { ascending: true })
+          .range(desde, hasta),
+      { paginado: true }
+    );
     if (itemsQ.error) throw new Error(itemsQ.error.message);
-
-    const ventasRows = (ventasQ.data ?? []) as VentaRow[];
     const itemsRows = (itemsQ.data ?? []) as VentaItemRow[];
 
     const byVenta = new Map<string, VentaItemRow[]>();
